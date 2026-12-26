@@ -1,4 +1,5 @@
--- Garden Harvester: custom UI
+-- PeppermintGrave | Garden Harvester
+-- © PeppermintGrave • All Rights Reserved
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -14,7 +15,7 @@ if env.AutoCollectUnload then pcall(env.AutoCollectUnload) end
 
 local alive, enabled = true, false
 local batchSize, batchDelay, scanDelay = 20, 0.1, 1
-local buyDelay, buysPerCycle = 5, 5
+local buyDelay = 1
 local selected, total = {}, 0
 
 local function getPlants()
@@ -81,53 +82,74 @@ local function collect(ready)
     end
 end
 
+-- Shops are read from the game's own shop GUIs, so new items appear by themselves
 local shops = {
-    {
-        title = "Seeds", remote = "BuySeedStock", prefix = {"Shop"},
-        items = {"Carrot","Strawberry","Blueberry","Buttercup","Tomato","Corn","Daffodil","Watermelon","Pumpkin","Apple","Bamboo","Coconut","Cactus","Dragon Fruit","Mango","Grape","Mushroom","Pepper","Cacao","Sunflower","Beanstalk","Ember Lily","Sugar Apple","Burning Bud","Giant Pinecone","Elder Strawberry","Romanesco","Crimson Thorn","Zebrazinkle","Octobloom","Alien Apple","Peppermint Delight","Slushy Snowdrop"},
-    },
-    {
-        title = "Gears", remote = "BuyGearStock", prefix = {},
-        items = {"Watering Can","Trading Ticket","Trowel","Recall Wrench","Basic Sprinkler","Advanced Sprinkler","Medium Toy","Medium Treat","Godly Sprinkler","Magnifying Glass","Master Sprinkler","Cleaning Spray","Favorite Tool","Harvest Tool","Friendship Pot","Pet Name Reroller","Pet Lead","Cleansing Pet Shard","Grandmaster Sprinkler","Levelup Lollipop"},
-    },
-    {
-        title = "Eggs", remote = "BuyPetEgg", prefix = {},
-        items = {"Common Egg","Uncommon Egg","Rare Egg","Legendary Egg","Mythical Egg","Bug Egg","Jungle Egg"},
-    },
+    {title = "Seeds", gui = "Seed_Shop", remote = "BuySeedStock", prefix = {"Shop"}},
+    {title = "Gears", gui = "Gear_Shop", remote = "BuyGearStock", prefix = {}},
+    {title = "Eggs", gui = "PetShop_UI", remote = "BuyPetEgg", prefix = {}},
 }
 
--- Candy canes
-local caneRemote
-do
-    local node = GameEvents
-    for _, name in {"Events", "Christmas2026Event", "CandyCaneChase", "Collect"} do
-        node = node and node:FindFirstChild(name)
-    end
-    caneRemote = node
-end
+local function scanShop(shop)
+    local items = {}
+    local screen = LocalPlayer.PlayerGui:FindFirstChild(shop.gui)
+    if not screen then return items, false end
 
-local caneEnabled, caneMax = false, 30
-
--- Learn the round ID from the game's own collect calls
-env.CaneRemote = caneRemote
-if caneRemote and hookmetamethod and not env.CaneHooked then
-    env.CaneHooked = true
-    local old
-    old = hookmetamethod(game, "__namecall", newcclosure(function(self, ...)
-        if self == env.CaneRemote and getnamecallmethod() == "FireServer" and not checkcaller() then
-            env.CaneRound = (...)
+    for _, frame in screen:GetDescendants() do
+        if frame.Name == "Main_Frame" then
+            local label = frame:FindFirstChild("Stock_Text")
+            local name = frame.Parent.Name
+            if label and not name:find("Template") then
+                items[name] = tonumber((label.Text:gsub(",", "")):match("%d+")) or 0
+            end
         end
-        return old(self, ...)
-    end))
+    end
+
+    return items, true
 end
 
+local function buyShop(shop)
+    local remote = GameEvents:FindFirstChild(shop.remote)
+    if not remote then return end
 
--- UI helpers
-local BG, CARD, ACCENT = Color3.fromRGB(18,16,28), Color3.fromRGB(31,28,46), Color3.fromRGB(150,100,255)
-local ACCENT2, TEXT, OFF = Color3.fromRGB(70,220,170), Color3.fromRGB(240,238,250), Color3.fromRGB(62,58,82)
+    for name, stock in (scanShop(shop)) do
+        local wanted = next(shop.selected) == nil or shop.selected[name]
+        local last = shop.tried[name]
+
+        if stock == 0 then
+            shop.tried[name] = nil
+        -- wait 10s before retrying a purchase that did not change the stock
+        elseif wanted and not (last and last.stock == stock and os.clock() - last.time < 10) then
+            for _ = 1, math.min(stock, 100) do
+                if not (alive and shop.enabled) then return end
+                local args = table.clone(shop.prefix)
+                table.insert(args, name)
+                remote:FireServer(table.unpack(args))
+                task.wait(0.1)
+            end
+            shop.tried[name] = {stock = stock, time = os.clock()}
+        end
+    end
+end
+
+-- UI helpers (paper and ink)
+local PAPER, CARD, INK = Color3.fromRGB(247,238,215), Color3.fromRGB(255,250,235), Color3.fromRGB(62,44,32)
+local LEAF, SUN, SOIL = Color3.fromRGB(120,176,82), Color3.fromRGB(244,194,72), Color3.fromRGB(176,124,84)
 local touch = UIS.TouchEnabled and not UIS.KeyboardEnabled
 local ROW = touch and 46 or 38
 local connections = {}
+
+local FONT = Font.fromEnum(Enum.Font.PatrickHand) -- built-in fallback
+pcall(function()
+    local getAsset = getcustomasset or getsynasset
+    if not isfile("PatrickHand.ttf") then
+        writefile("PatrickHand.ttf", game:HttpGet("https://raw.githubusercontent.com/PeppermintGrave/test/main/PatrickHand-Regular.ttf"))
+    end
+    writefile("PatrickHand.json", game:GetService("HttpService"):JSONEncode({
+        name = "PatrickHand",
+        faces = {{name = "Regular", weight = 400, style = "normal", assetId = getAsset("PatrickHand.ttf")}},
+    }))
+    FONT = Font.new(getAsset("PatrickHand.json"))
+end)
 
 local function connect(signal, fn)
     local c = signal:Connect(fn)
@@ -142,7 +164,11 @@ local function new(class, props, parent)
     return o
 end
 
-local function corner(o, r) new("UICorner", {CornerRadius = r or UDim.new(0, 10)}, o) end
+local function corner(o, r) new("UICorner", {CornerRadius = r or UDim.new(0, 8)}, o) end
+
+local function ink(o, thickness)
+    new("UIStroke", {Color = INK, Thickness = thickness or 2, ApplyStrokeMode = Enum.ApplyStrokeMode.Border}, o)
+end
 
 local function tween(o, t, props, style)
     local tw = TweenService:Create(o, TweenInfo.new(t, style or Enum.EasingStyle.Quint), props)
@@ -152,8 +178,7 @@ end
 
 local function text(class, str, parent, props)
     local o = new(class, {
-        BackgroundTransparency = 1, Text = str, TextColor3 = TEXT,
-        Font = Enum.Font.GothamMedium, TextSize = 14,
+        BackgroundTransparency = 1, Text = str, TextColor3 = INK, FontFace = FONT, TextSize = 19,
         TextTruncate = Enum.TextTruncate.AtEnd, Size = UDim2.fromScale(1, 1),
     }, parent)
     for k, v in props or {} do o[k] = v end
@@ -164,18 +189,12 @@ local function button(str, parent, props)
     local b = text("TextButton", str, parent, {BackgroundTransparency = 0, BackgroundColor3 = CARD, AutoButtonColor = false})
     for k, v in props or {} do b[k] = v end
     corner(b)
-    local s = new("UIScale", {}, b)
-    connect(b.MouseButton1Down, function() tween(s, 0.1, {Scale = 0.95}) end)
-    connect(b.MouseButton1Up, function() tween(s, 0.25, {Scale = 1}, Enum.EasingStyle.Back) end)
-    connect(b.MouseLeave, function() tween(s, 0.2, {Scale = 1}) end)
+    ink(b)
+    local sc = new("UIScale", {}, b)
+    connect(b.MouseButton1Down, function() tween(sc, 0.08, {Scale = 0.95}) end)
+    connect(b.MouseButton1Up, function() tween(sc, 0.25, {Scale = 1}, Enum.EasingStyle.Back) end)
+    connect(b.MouseLeave, function() tween(sc, 0.2, {Scale = 1}) end)
     return b
-end
-
-local function glow(o)
-    local st = new("UIStroke", {Thickness = 2, Color = Color3.new(1,1,1), ApplyStrokeMode = Enum.ApplyStrokeMode.Border}, o)
-    local g = new("UIGradient", {Color = ColorSequence.new({
-        ColorSequenceKeypoint.new(0, ACCENT), ColorSequenceKeypoint.new(0.5, ACCENT2), ColorSequenceKeypoint.new(1, ACCENT)})}, st)
-    TweenService:Create(g, TweenInfo.new(4, Enum.EasingStyle.Linear, Enum.EasingDirection.In, -1), {Rotation = 360}):Play()
 end
 
 local function isPress(i)
@@ -216,28 +235,32 @@ end)
 
 local function avatar(parent, size, pos)
     local img = new("ImageLabel", {Image = ok and thumb or "", Size = UDim2.fromOffset(size, size),
-        Position = pos, BackgroundColor3 = CARD}, parent)
+        Position = pos, BackgroundColor3 = SUN}, parent)
     corner(img, UDim.new(1, 0))
-    glow(img)
+    ink(img, 2.5)
     return img
 end
 
-local window = new("Frame", {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
-    BackgroundColor3 = BG, ClipsDescendants = true}, gui)
-corner(window, UDim.new(0, 16))
-glow(window)
+local window = new("Frame", {AnchorPoint = Vector2.new(0.5, 0.5), BackgroundTransparency = 1}, gui)
+local shadow = new("Frame", {Size = UDim2.fromScale(1, 1), Position = UDim2.fromOffset(6, 7),
+    BackgroundColor3 = INK, BackgroundTransparency = 0.6}, window)
+corner(shadow, UDim.new(0, 14))
+local panel = new("Frame", {Size = UDim2.fromScale(1, 1), BackgroundColor3 = PAPER, Active = true}, window)
+corner(panel, UDim.new(0, 14))
+ink(panel, 3)
 local winScale = new("UIScale", {Scale = 0}, window)
 
-local header = new("Frame", {Size = UDim2.new(1, 0, 0, 60), BackgroundTransparency = 1, Active = true}, window)
-avatar(header, 40, UDim2.fromOffset(12, 10))
-text("TextLabel", "Garden Harvester", header, {Position = UDim2.fromOffset(62, 11), Size = UDim2.new(1, -160, 0, 20),
-    Font = Enum.Font.GothamBold, TextSize = 16, TextXAlignment = Enum.TextXAlignment.Left})
-text("TextLabel", "@" .. LocalPlayer.Name, header, {Position = UDim2.fromOffset(62, 31), Size = UDim2.new(1, -160, 0, 16),
-    TextSize = 12, TextTransparency = 0.45, TextXAlignment = Enum.TextXAlignment.Left})
+local header = new("Frame", {Size = UDim2.new(1, 0, 0, 60), BackgroundTransparency = 1, Active = true}, panel)
+avatar(header, 42, UDim2.fromOffset(12, 10))
+text("TextLabel", LocalPlayer.DisplayName, header, {Position = UDim2.fromOffset(66, 8), Size = UDim2.new(1, -164, 0, 26),
+    TextSize = 25, TextXAlignment = Enum.TextXAlignment.Left})
+text("TextLabel", "Garden Harvester by PeppermintGrave", header, {Position = UDim2.fromOffset(66, 33), Size = UDim2.new(1, -164, 0, 18),
+    TextSize = 17, TextTransparency = 0.3, TextXAlignment = Enum.TextXAlignment.Left})
 drag(header, window)
 
-local minimise = button("–", header, {Size = UDim2.fromOffset(36, 36), Position = UDim2.new(1, -90, 0, 12)})
-local close = button("×", header, {Size = UDim2.fromOffset(36, 36), Position = UDim2.new(1, -48, 0, 12), TextSize = 20})
+local minimise = button("–", header, {Size = UDim2.fromOffset(36, 36), Position = UDim2.new(1, -90, 0, 12), BackgroundColor3 = SUN})
+local close = button("x", header, {Size = UDim2.fromOffset(36, 36), Position = UDim2.new(1, -48, 0, 12),
+    BackgroundColor3 = Color3.fromRGB(232,132,110)})
 
 local bubble = new("Frame", {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromOffset(46, 110),
     Size = UDim2.fromOffset(56, 56), BackgroundTransparency = 1, Active = true, Visible = false}, gui)
@@ -265,19 +288,18 @@ connect(UIS.InputBegan, function(i, busy)
     if not busy and i.KeyCode == Enum.KeyCode.K then setOpen(not open) end
 end)
 
-local side = new("Frame", {Position = UDim2.fromOffset(10, 68), BackgroundTransparency = 1}, window)
-new("UIListLayout", {Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder}, side)
-local body = new("Frame", {BackgroundTransparency = 1, ClipsDescendants = true}, window)
+local tabs = new("Frame", {Position = UDim2.fromOffset(12, 62), Size = UDim2.new(1, -24, 0, ROW - 4), BackgroundTransparency = 1}, panel)
+new("UIListLayout", {FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 8), SortOrder = Enum.SortOrder.LayoutOrder}, tabs)
+local body = new("Frame", {Position = UDim2.fromOffset(10, ROW + 68), Size = UDim2.new(1, -20, 1, -(ROW + 100)),
+    BackgroundTransparency = 1, ClipsDescendants = true}, panel)
+
+text("TextLabel", "© PeppermintGrave • All Rights Reserved", panel, {AnchorPoint = Vector2.new(0, 1),
+    Position = UDim2.new(0, 0, 1, -6), Size = UDim2.new(1, 0, 0, 18), TextSize = 16, TextTransparency = 0.35})
 
 local function resize()
     local area = gui.AbsoluteSize
-    local w, h = math.min(560, area.X - 20), math.min(400, area.Y - 20)
-    local sw = w < 460 and 76 or 124
-    window.Size = UDim2.fromOffset(w, h)
+    window.Size = UDim2.fromOffset(math.min(480, area.X - 24), math.min(420, area.Y - 24))
     window.Position = UDim2.fromScale(0.5, 0.5)
-    side.Size = UDim2.new(0, sw, 1, -78)
-    body.Position = UDim2.fromOffset(sw + 20, 68)
-    body.Size = UDim2.new(1, -(sw + 30), 1, -78)
 end
 connect(gui:GetPropertyChangedSignal("AbsoluteSize"), resize)
 resize()
@@ -285,20 +307,21 @@ resize()
 local current
 local function tab(name)
     local page = new("ScrollingFrame", {Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, BorderSizePixel = 0,
-        ScrollBarThickness = 3, CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y,
+        ScrollBarThickness = 4, ScrollBarImageColor3 = SOIL, CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y,
         ScrollingDirection = Enum.ScrollingDirection.Y, Visible = false}, body)
-    new("UIListLayout", {Padding = UDim.new(0, 7), SortOrder = Enum.SortOrder.LayoutOrder}, page)
-    new("UIPadding", {PaddingLeft = UDim.new(0, 2), PaddingRight = UDim.new(0, 8), PaddingTop = UDim.new(0, 2)}, page)
-    local b = button(name, side, {Size = UDim2.new(1, 0, 0, ROW)})
+    new("UIListLayout", {Padding = UDim.new(0, 9), SortOrder = Enum.SortOrder.LayoutOrder}, page)
+    new("UIPadding", {PaddingLeft = UDim.new(0, 3), PaddingRight = UDim.new(0, 10), PaddingTop = UDim.new(0, 3),
+        PaddingBottom = UDim.new(0, 4)}, page)
+    local b = button(name, tabs, {Size = UDim2.new(1/3, -6, 1, 0)})
     local function show()
         if current then
             current.page.Visible = false
-            tween(current.button, 0.25, {BackgroundColor3 = CARD})
+            tween(current.button, 0.2, {BackgroundColor3 = CARD})
         end
         current = {page = page, button = b}
-        page.Visible, page.Position = true, UDim2.fromOffset(0, 24)
-        tween(page, 0.35, {Position = UDim2.new()})
-        tween(b, 0.25, {BackgroundColor3 = ACCENT})
+        page.Visible, page.Position = true, UDim2.fromOffset(20, 0)
+        tween(page, 0.3, {Position = UDim2.new()})
+        tween(b, 0.2, {BackgroundColor3 = SUN})
     end
     connect(b.Activated, show)
     if not current then show() end
@@ -308,6 +331,7 @@ end
 local function card(page, height)
     local f = new("Frame", {Size = UDim2.new(1, 0, 0, height or ROW), BackgroundColor3 = CARD}, page)
     corner(f)
+    ink(f)
     return f
 end
 
@@ -317,18 +341,19 @@ end
 
 local function toggle(page, name, callback)
     local row = button("", page, {Size = UDim2.new(1, 0, 0, ROW)})
-    text("TextLabel", name, row, {Position = UDim2.fromOffset(12, 0), Size = UDim2.new(1, -70, 1, 0),
+    text("TextLabel", name, row, {Position = UDim2.fromOffset(12, 0), Size = UDim2.new(1, -60, 1, 0),
         TextXAlignment = Enum.TextXAlignment.Left})
-    local track = new("Frame", {AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -10, 0.5, 0),
-        Size = UDim2.fromOffset(42, 22), BackgroundColor3 = OFF}, row)
-    corner(track, UDim.new(1, 0))
-    local knob = new("Frame", {Position = UDim2.fromOffset(3, 3), Size = UDim2.fromOffset(16, 16), BackgroundColor3 = TEXT}, track)
-    corner(knob, UDim.new(1, 0))
+    local box = new("Frame", {AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -10, 0.5, 0),
+        Size = UDim2.fromOffset(26, 26), BackgroundColor3 = PAPER}, row)
+    corner(box, UDim.new(0, 5))
+    ink(box)
+    local mark = text("TextLabel", "✓", box, {TextSize = 28})
+    local markScale = new("UIScale", {Scale = 0}, mark)
     local on = false
     connect(row.Activated, function()
         on = not on
-        tween(knob, 0.3, {Position = UDim2.fromOffset(on and 23 or 3, 3)}, Enum.EasingStyle.Back)
-        tween(track, 0.25, {BackgroundColor3 = on and ACCENT2 or OFF})
+        tween(markScale, 0.3, {Scale = on and 1 or 0}, Enum.EasingStyle.Back)
+        tween(box, 0.2, {BackgroundColor3 = on and LEAF or PAPER})
         callback(on)
     end)
 end
@@ -339,9 +364,9 @@ local function slider(page, name, min, max, step, value, callback)
         Size = UDim2.new(1, -24, 0, 18), TextXAlignment = Enum.TextXAlignment.Left})
     local hit = new("TextButton", {Text = "", BackgroundTransparency = 1, Position = UDim2.new(0, 12, 1, -26),
         Size = UDim2.new(1, -24, 0, 22)}, f)
-    local bar = new("Frame", {Position = UDim2.new(0, 0, 0.5, -3), Size = UDim2.new(1, 0, 0, 6), BackgroundColor3 = OFF}, hit)
-    local fill = new("Frame", {Size = UDim2.fromScale((value - min) / (max - min), 1), BackgroundColor3 = ACCENT}, bar)
-    corner(bar); corner(fill)
+    local bar = new("Frame", {Position = UDim2.new(0, 0, 0.5, -3), Size = UDim2.new(1, 0, 0, 6), BackgroundColor3 = PAPER}, hit)
+    local fill = new("Frame", {Size = UDim2.fromScale((value - min) / (max - min), 1), BackgroundColor3 = LEAF}, bar)
+    corner(bar); corner(fill); ink(bar, 1.5)
     local input
     local function set(x)
         local a = math.clamp((x - bar.AbsolutePosition.X) / bar.AbsoluteSize.X, 0, 1)
@@ -362,68 +387,85 @@ local function slider(page, name, min, max, step, value, callback)
     end)
 end
 
--- multi-select; chosen is a set that gets edited in place
+-- multi-select; getItems returns {key, label} pairs, chosen is edited in place
 local function picker(page, name, getItems, chosen)
-    local head = button(name .. "  ▾", page, {Size = UDim2.new(1, 0, 0, ROW)})
+    local head = button("", page, {Size = UDim2.new(1, 0, 0, ROW)})
     local list = new("ScrollingFrame", {Size = UDim2.new(1, 0, 0, 0), Visible = false, BackgroundTransparency = 1,
-        BorderSizePixel = 0, ScrollBarThickness = 3, CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y}, page)
-    new("UIListLayout", {Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder}, list)
+        BorderSizePixel = 0, ScrollBarThickness = 4, ScrollBarImageColor3 = SOIL,
+        CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y}, page)
+    new("UIListLayout", {Padding = UDim.new(0, 7), SortOrder = Enum.SortOrder.LayoutOrder}, list)
+    new("UIPadding", {PaddingLeft = UDim.new(0, 3), PaddingRight = UDim.new(0, 8), PaddingTop = UDim.new(0, 3)}, list)
     local opened = false
+    local function title()
+        local n = 0
+        for _ in chosen do n += 1 end
+        head.Text = name .. ": " .. (n == 0 and "all" or n .. " picked") .. (opened and "  ▴" or "  ▾")
+    end
+    title()
     connect(head.Activated, function()
         opened = not opened
         if opened then
             for _, c in list:GetChildren() do
                 if c:IsA("TextButton") then c:Destroy() end
             end
-            for _, item in getItems() do
-                local b = button(item, list, {Size = UDim2.new(1, -8, 0, ROW - 6),
-                    BackgroundColor3 = chosen[item] and ACCENT or OFF})
+            for i, item in getItems() do
+                local key = item[1]
+                local b = button(item[2], list, {LayoutOrder = i, Size = UDim2.new(1, 0, 0, ROW - 8),
+                    BackgroundColor3 = chosen[key] and LEAF or CARD})
                 b.Activated:Connect(function()
-                    chosen[item] = not chosen[item] or nil
-                    tween(b, 0.2, {BackgroundColor3 = chosen[item] and ACCENT or OFF})
+                    if not key then return end
+                    chosen[key] = not chosen[key] or nil
+                    tween(b, 0.2, {BackgroundColor3 = chosen[key] and LEAF or CARD})
+                    title()
                 end)
             end
             list.Visible = true
         end
-        tween(list, 0.3, {Size = UDim2.new(1, 0, 0, opened and 150 or 0)})
+        title()
+        tween(list, 0.3, {Size = UDim2.new(1, 0, 0, opened and 170 or 0)})
         task.delay(0.3, function() if not opened then list.Visible = false end end)
     end)
 end
 
--- Pages
-local farm, shopPage, eventPage, settings = tab("Farm"), tab("Shop"), tab("Event"), tab("Settings")
-
-toggle(farm, "Auto collect", function(v) enabled = v end)
-picker(farm, "Crop filter (none = all)", function()
-    local names, seen = {}, {}
-    local function add(n)
-        if not seen[n] then seen[n] = true; table.insert(names, n) end
-    end
-    for n in selected do add(n) end
-    for _, crop in (getReady()) do add(crop.Name) end
+local function sorted(set)
+    local names = {}
+    for n in set do table.insert(names, n) end
     table.sort(names)
     return names
+end
+
+-- Pages
+local farm, shopPage, settings = tab("Farm"), tab("Shop"), tab("Settings")
+
+toggle(farm, "Auto collect", function(v) enabled = v end)
+picker(farm, "Crops", function()
+    local names = table.clone(selected)
+    for _, crop in (getReady()) do names[crop.Name] = true end
+    local out = {}
+    for _, n in sorted(names) do table.insert(out, {n, n}) end
+    return out
 end, selected)
 local readyLabel, totalLabel = label(farm, "Ready: 0"), label(farm, "Collect requests: 0")
 
 for _, shop in shops do
-    shop.selected, shop.enabled = {}, false
-    toggle(shopPage, "Auto buy " .. shop.title, function(v) shop.enabled = v end)
-    picker(shopPage, "Choose " .. shop.title, function() return shop.items end, shop.selected)
+    shop.selected, shop.tried, shop.enabled = {}, {}, false
+    toggle(shopPage, "Auto buy " .. shop.title, function(v) shop.enabled = v; shop.tried = {} end)
+    picker(shopPage, shop.title, function()
+        local items = scanShop(shop)
+        local out = {}
+        for _, n in sorted(items) do table.insert(out, {n, n .. "  (x" .. items[n] .. ")"}) end
+        if #out == 0 then out[1] = {nil, "Shop not found yet"} end
+        return out
+    end, shop.selected)
 end
 
 slider(settings, "Batch size", 1, 50, 1, batchSize, function(v) batchSize = v end)
 slider(settings, "Batch delay (s)", 0.05, 1, 0.05, batchDelay, function(v) batchDelay = v end)
-slider(settings, "Scan delay (s)", 0.5, 10, 0.5, scanDelay, function(v) scanDelay = v end)
-slider(settings, "Buy attempts per item", 1, 25, 1, buysPerCycle, function(v) buysPerCycle = v end)
-slider(settings, "Buy cycle delay (s)", 1, 60, 1, buyDelay, function(v) buyDelay = v end)
-
-local roundLabel = label(eventPage, "Collect one cane by hand")
-toggle(eventPage, "Auto collect candy canes", function(v) caneEnabled = v end)
-slider(eventPage, "Highest cane number", 10, 200, 5, caneMax, function(v) caneMax = v end)
+slider(settings, "Crop scan delay (s)", 0.5, 10, 0.5, scanDelay, function(v) scanDelay = v end)
+slider(settings, "Shop scan delay (s)", 0.5, 10, 0.5, buyDelay, function(v) buyDelay = v end)
 
 local function unload()
-    alive, enabled, caneEnabled = false, false, false
+    alive, enabled = false, false
     env.AutoCollectUnload = nil
     for _, c in connections do c:Disconnect() end
     gui:Destroy()
@@ -444,44 +486,16 @@ task.spawn(function()
     end
 end)
 
-task.spawn(function()
-    while alive do
-        for _, shop in shops do
-            local remote = GameEvents:FindFirstChild(shop.remote)
-            if remote and shop.enabled then
-                for item in table.clone(shop.selected) do
-                    for _ = 1, buysPerCycle do
-                        if not (alive and shop.enabled) then break end
-                        local args = table.clone(shop.prefix)
-                        table.insert(args, item)
-                        remote:FireServer(table.unpack(args))
-                        task.wait(0.15)
-                    end
-                end
+for _, shop in shops do
+    task.spawn(function()
+        while alive do
+            if shop.enabled then
+                local good, err = pcall(buyShop, shop)
+                if not good then warn("[Harvester]", shop.title, err) end
             end
+            task.wait(buyDelay)
         end
-        task.wait(buyDelay)
-    end
-end)
-
-task.spawn(function()
-    while alive do
-        if not caneRemote then
-            roundLabel.Text = "Event remote not found"
-        elseif not hookmetamethod then
-            roundLabel.Text = "Executor lacks hookmetamethod"
-        elseif env.CaneRound then
-            roundLabel.Text = "Round: " .. tostring(env.CaneRound)
-            if caneEnabled then
-                for i = 1, caneMax do
-                    if not (alive and caneEnabled) then break end
-                    caneRemote:FireServer(env.CaneRound, i)
-                    task.wait(0.2)
-                end
-            end
-        end
-        task.wait(2)
-    end
-end)
+    end)
+end
 
 setOpen(true)
