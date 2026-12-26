@@ -661,32 +661,70 @@ connect(music.Activated, function()
     if not good then warn("[Harvester] music:", err) end
 end)
 
--- Config, saved in the executor's workspace folder
-local FILE = "PeppermintGrave_GardenHarvester.json"
-local lastSaved
-local function save()
-    pcall(function()
-        local copy = table.clone(values)
-        copy.freecam = false
-        local data = HttpService:JSONEncode({values = copy, picks = picks})
-        if data ~= lastSaved then
-            writefile(FILE, data)
-            lastSaved = data
-        end
+-- Config: named files in the executor's workspace/Garden Harvester folder
+local FOLDER = "Garden Harvester"
+local META = FOLDER .. "/last-used.json"
+local active, autoSave, lastSaved = "Garden", false, nil
+
+local function clean(name)
+    name = name:gsub("[^%w _%-]", ""):sub(1, 32)
+    name = name:match("^%s*(.-)%s*$")
+    name = name:gsub("%-config$", "")
+    return name ~= "" and name or nil
+end
+
+local function pathFor(name) return FOLDER .. "/" .. name .. "-config.json" end
+
+local function write(path, data)
+    return pcall(function()
+        if not isfolder(FOLDER) then makefolder(FOLDER) end
+        writefile(path, data)
     end)
+end
+
+local function read(path)
+    local good, data = pcall(function()
+        return isfile(path) and HttpService:JSONDecode(readfile(path)) or nil
+    end)
+    return good and type(data) == "table" and data or nil
+end
+
+local function writeMeta()
+    write(META, HttpService:JSONEncode({name = active, auto = autoSave}))
+end
+
+local function writeConfig()
+    local copy = table.clone(values)
+    copy.freecam = false
+    local data = HttpService:JSONEncode({values = copy, picks = picks})
+    if data == lastSaved then return true end
+    local good = write(pathFor(active), data)
+    if good then lastSaved = data end
+    return good
+end
+
+local function save()
+    if autoSave then writeConfig() end
 end
 
 local function refreshTitles()
     for _, title in titles do title() end
 end
 
-pcall(function()
-    if not isfile(FILE) then return end
-    local data = HttpService:JSONDecode(readfile(FILE))
-    for name, set in data.picks or {} do
-        if picks[name] then
+local function resetAll()
+    for key, v in defaults do setters[key](v) end
+    for _, set in picks do table.clear(set) end
+    refreshTitles()
+end
+
+local function loadConfig(name)
+    local data = read(pathFor(name))
+    if not data then return false end
+    resetAll()
+    for group, set in data.picks or {} do
+        if picks[group] then
             for key, v in set do
-                if type(key) == "string" then picks[name][key] = v end
+                if type(key) == "string" then picks[group][key] = v end
             end
         end
     end
@@ -694,14 +732,91 @@ pcall(function()
         if setters[key] and type(v) == type(values[key]) then setters[key](v) end
     end
     refreshTitles()
+    return true
+end
+
+local status = label(settings, "Config: none loaded")
+local box = new("TextBox", {Size = UDim2.new(1, 0, 0, ROW), BackgroundColor3 = CARD, Text = "",
+    PlaceholderText = "Type a config name", FontFace = FONT, TextSize = 19, TextColor3 = INK,
+    PlaceholderColor3 = SOIL, ClearTextOnFocus = false}, settings)
+corner(box)
+ink(box)
+
+local function action(str, fn)
+    local b = button(str, settings, {Size = UDim2.new(1, 0, 0, ROW)})
+    connect(b.Activated, fn)
+    return b
+end
+
+local function typedName()
+    local name = clean(box.Text)
+    if not name then status.Text = "Type a name first" end
+    return name
+end
+
+action("Save config", function()
+    local name = typedName()
+    if not name then return end
+    active, lastSaved = name, nil
+    if writeConfig() then
+        writeMeta()
+        status.Text = "Saved " .. name .. "-config"
+    else
+        status.Text = "Save failed on this executor"
+    end
 end)
 
-button("Reset saved config", settings, {Size = UDim2.new(1, 0, 0, ROW)}).Activated:Connect(function()
-    for key, v in defaults do setters[key](v) end
-    for _, set in picks do table.clear(set) end
-    refreshTitles()
-    save()
+action("Load config", function()
+    local name = typedName()
+    if not name then return end
+    local wasAuto = autoSave
+    autoSave = false -- don't write over any file while loading
+    local good = loadConfig(name)
+    if good then
+        active, lastSaved = name, nil
+        status.Text = "Loaded " .. name .. "-config"
+    else
+        status.Text = "Couldn't load " .. name .. "-config"
+    end
+    autoSave = wasAuto
+    writeMeta()
 end)
+
+local index = 0
+action("Browse saved configs", function()
+    local names = {}
+    pcall(function()
+        for _, path in listfiles(FOLDER) do
+            local name = path:match("([^/\\]+)%-config%.json$")
+            if name then table.insert(names, name) end
+        end
+    end)
+    table.sort(names)
+    if #names == 0 then status.Text = "No saved configs yet"; return end
+    index = index % #names + 1
+    box.Text = names[index]
+    status.Text = "Press Load to use " .. names[index]
+end)
+
+local setAuto = toggle(settings, "Auto save", function(v)
+    autoSave, lastSaved = v, nil
+    if v then
+        status.Text = writeConfig() and ("Auto saving to " .. active .. "-config") or "Save failed on this executor"
+    end
+    writeMeta()
+end)
+
+action("Reset to defaults", resetAll)
+
+-- restore the last choice; auto save stays off if its file can't be read
+local meta = read(META)
+if meta and type(meta.name) == "string" then
+    active = clean(meta.name) or active
+    box.Text = active
+    if meta.auto and loadConfig(active) then
+        setAuto(true)
+    end
+end
 
 task.spawn(function()
     while alive do
