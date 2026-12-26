@@ -651,6 +651,16 @@ bindSlider(settings, "Batch delay (s)", "batchDelay", 0.05, 1, 0.05, batchDelay,
 bindSlider(settings, "Crop scan delay (s)", "scanDelay", 0.5, 10, 0.5, scanDelay, function(v) scanDelay = v end)
 bindSlider(settings, "Shop scan delay (s)", "buyDelay", 0.5, 10, 0.5, buyDelay, function(v) buyDelay = v end)
 
+local music = button("Play PeppermintMusic", settings, {Size = UDim2.new(1, 0, 0, ROW), BackgroundColor3 = SUN})
+connect(music.Activated, function()
+    music.Text = "Loading music..."
+    local good, err = pcall(function()
+        loadstring(game:HttpGet("https://raw.githubusercontent.com/PeppermintGrave/PeppermintMusic/main/PeppermintMusic.lua"))()
+    end)
+    music.Text = good and "Play PeppermintMusic" or "Music failed, tap to retry"
+    if not good then warn("[Harvester] music:", err) end
+end)
+
 -- Config, saved in the executor's workspace folder
 local FILE = "PeppermintGrave_GardenHarvester.json"
 local lastSaved
