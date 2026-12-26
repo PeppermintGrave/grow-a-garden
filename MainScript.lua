@@ -312,7 +312,7 @@ local function tab(name)
     new("UIListLayout", {Padding = UDim.new(0, 9), SortOrder = Enum.SortOrder.LayoutOrder}, page)
     new("UIPadding", {PaddingLeft = UDim.new(0, 3), PaddingRight = UDim.new(0, 10), PaddingTop = UDim.new(0, 3),
         PaddingBottom = UDim.new(0, 4)}, page)
-    local b = button(name, tabs, {Size = UDim2.new(1/3, -6, 1, 0)})
+    local b = button(name, tabs, {Size = UDim2.new(1/4, -6, 1, 0)})
     local function show()
         if current then
             current.page.Visible = false
@@ -350,12 +350,14 @@ local function toggle(page, name, callback)
     local mark = text("TextLabel", "✓", box, {TextSize = 28})
     local markScale = new("UIScale", {Scale = 0}, mark)
     local on = false
-    connect(row.Activated, function()
-        on = not on
+    local function set(v)
+        on = v
         tween(markScale, 0.3, {Scale = on and 1 or 0}, Enum.EasingStyle.Back)
         tween(box, 0.2, {BackgroundColor3 = on and LEAF or PAPER})
         callback(on)
-    end)
+    end
+    connect(row.Activated, function() set(not on) end)
+    return set
 end
 
 local function slider(page, name, min, max, step, value, callback)
@@ -368,13 +370,15 @@ local function slider(page, name, min, max, step, value, callback)
     local fill = new("Frame", {Size = UDim2.fromScale((value - min) / (max - min), 1), BackgroundColor3 = LEAF}, bar)
     corner(bar); corner(fill); ink(bar, 1.5)
     local input
-    local function set(x)
-        local a = math.clamp((x - bar.AbsolutePosition.X) / bar.AbsoluteSize.X, 0, 1)
-        local v = math.clamp(min + math.floor(a * (max - min) / step + 0.5) * step, min, max)
-        v = math.floor(v * 100 + 0.5) / 100
+    local function apply(v)
+        v = math.floor(math.clamp(v, min, max) * 100 + 0.5) / 100
         title.Text = name .. ": " .. v
         tween(fill, 0.1, {Size = UDim2.fromScale((v - min) / (max - min), 1)})
         callback(v)
+    end
+    local function set(x)
+        local a = math.clamp((x - bar.AbsolutePosition.X) / bar.AbsoluteSize.X, 0, 1)
+        apply(min + math.floor(a * (max - min) / step + 0.5) * step)
     end
     connect(hit.InputBegan, function(i)
         if isPress(i) then input = i; page.ScrollingEnabled = false; set(i.Position.X) end
@@ -385,6 +389,7 @@ local function slider(page, name, min, max, step, value, callback)
     connect(UIS.InputEnded, function(i)
         if input and isPress(i) then input = nil; page.ScrollingEnabled = true end
     end)
+    return apply
 end
 
 -- multi-select; getItems returns {key, label} pairs, chosen is edited in place
@@ -425,6 +430,7 @@ local function picker(page, name, getItems, chosen)
         tween(list, 0.3, {Size = UDim2.new(1, 0, 0, opened and 170 or 0)})
         task.delay(0.3, function() if not opened then list.Visible = false end end)
     end)
+    return title
 end
 
 local function sorted(set)
@@ -435,10 +441,23 @@ local function sorted(set)
 end
 
 -- Pages
-local farm, shopPage, settings = tab("Farm"), tab("Shop"), tab("Settings")
+local RunService = game:GetService("RunService")
+local HttpService = game:GetService("HttpService")
+local TextChatService = game:GetService("TextChatService")
+local farm, shopPage, playerPage, settings = tab("Farm"), tab("Shop"), tab("Player"), tab("Settings")
 
-toggle(farm, "Auto collect", function(v) enabled = v end)
-picker(farm, "Crops", function()
+local values, setters, defaults, titles = {}, {}, {}, {}
+local function bindToggle(page, name, key, fn)
+    values[key], defaults[key] = false, false
+    setters[key] = toggle(page, name, function(v) values[key] = v; if fn then fn(v) end end)
+end
+local function bindSlider(page, name, key, min, max, step, default, fn)
+    values[key], defaults[key] = default, default
+    setters[key] = slider(page, name, min, max, step, default, function(v) values[key] = v; if fn then fn(v) end end)
+end
+
+bindToggle(farm, "Auto collect", "collect", function(v) enabled = v end)
+titles.crops = picker(farm, "Crops", function()
     local names = table.clone(selected)
     for _, crop in (getReady()) do names[crop.Name] = true end
     local out = {}
@@ -447,10 +466,12 @@ picker(farm, "Crops", function()
 end, selected)
 local readyLabel, totalLabel = label(farm, "Ready: 0"), label(farm, "Collect requests: 0")
 
+local picks = {crops = selected}
 for _, shop in shops do
     shop.selected, shop.tried, shop.enabled = {}, {}, false
-    toggle(shopPage, "Auto buy " .. shop.title, function(v) shop.enabled = v; shop.tried = {} end)
-    picker(shopPage, shop.title, function()
+    picks[shop.title] = shop.selected
+    bindToggle(shopPage, "Auto buy " .. shop.title, "buy" .. shop.title, function(v) shop.enabled = v; shop.tried = {} end)
+    titles[shop.title] = picker(shopPage, shop.title, function()
         local items = scanShop(shop)
         local out = {}
         for _, n in sorted(items) do table.insert(out, {n, n .. "  (x" .. items[n] .. ")"}) end
@@ -459,19 +480,299 @@ for _, shop in shops do
     end, shop.selected)
 end
 
-slider(settings, "Batch size", 1, 50, 1, batchSize, function(v) batchSize = v end)
-slider(settings, "Batch delay (s)", 0.05, 1, 0.05, batchDelay, function(v) batchDelay = v end)
-slider(settings, "Crop scan delay (s)", 0.5, 10, 0.5, scanDelay, function(v) scanDelay = v end)
-slider(settings, "Shop scan delay (s)", 0.5, 10, 0.5, buyDelay, function(v) buyDelay = v end)
+-- Player features
+local function character()
+    local char = LocalPlayer.Character
+    if not char then return end
+    return char, char:FindFirstChildOfClass("Humanoid"), char:FindFirstChild("HumanoidRootPart")
+end
+
+local controls
+pcall(function()
+    controls = require(LocalPlayer.PlayerScripts:WaitForChild("PlayerModule", 5)):GetControls()
+end)
+
+local upHeld, downHeld = false, false
+local function holdButton(str, offset, fn)
+    local b = button(str, gui, {Size = UDim2.fromOffset(52, 52), Position = UDim2.new(1, -70, 0.5, offset), Visible = false})
+    connect(b.InputBegan, function(i) if isPress(i) then fn(true) end end)
+    connect(b.InputEnded, function(i) if isPress(i) then fn(false) end end)
+    return b
+end
+local upButton = holdButton("▲", -90, function(v) upHeld = v end)
+local downButton = holdButton("▼", -30, function(v) downHeld = v end)
+local function showArrows()
+    local show = touch and (values.fly or values.freecam) == true
+    upButton.Visible, downButton.Visible = show, show
+    if not show then upHeld, downHeld = false, false end
+end
+
+local function direction(cf)
+    local mv = controls and controls:GetMoveVector() or Vector3.zero
+    local y = 0
+    if not UIS:GetFocusedTextBox() then
+        if upHeld or UIS:IsKeyDown(Enum.KeyCode.Space) or UIS:IsKeyDown(Enum.KeyCode.E) then y += 1 end
+        if downHeld or UIS:IsKeyDown(Enum.KeyCode.Q) or UIS:IsKeyDown(Enum.KeyCode.LeftControl) then y -= 1 end
+    end
+    local d = cf.RightVector * mv.X - cf.LookVector * mv.Z + Vector3.yAxis * y
+    return d.Magnitude > 1 and d.Unit or d
+end
+
+local velocity, gyro
+local function stopFly()
+    if velocity then velocity:Destroy(); gyro:Destroy(); velocity, gyro = nil, nil end
+    local _, hum = character()
+    if hum then hum.PlatformStand = false end
+end
+
+local saved = {} -- humanoid -> original stats
+local function override(key, props)
+    local _, hum = character()
+    if not hum then return end
+    saved[hum] = saved[hum] or {}
+    if values[key] then
+        saved[hum][key] = saved[hum][key] or {}
+        for prop, v in props do
+            if saved[hum][key][prop] == nil then saved[hum][key][prop] = hum[prop] end
+            hum[prop] = v
+        end
+    elseif saved[hum][key] then
+        for prop, v in saved[hum][key] do hum[prop] = v end
+        saved[hum][key] = nil
+    end
+end
+
+local clipped = {}
+connect(RunService.Stepped, function()
+    local char = character()
+    if values.noclip and char then
+        for _, part in char:GetDescendants() do
+            if part:IsA("BasePart") and part.CanCollide then
+                clipped[part] = true
+                part.CanCollide = false
+            end
+        end
+    end
+end)
+
+connect(RunService.Heartbeat, function()
+    override("wsOn", {WalkSpeed = values.ws})
+    override("jpOn", {UseJumpPower = true, JumpPower = values.jp})
+    local _, hum, root = character()
+    if values.fly and not values.freecam and hum and root then
+        if not velocity or velocity.Parent ~= root then
+            stopFly()
+            velocity = new("BodyVelocity", {MaxForce = Vector3.one * 1e9}, root)
+            gyro = new("BodyGyro", {MaxTorque = Vector3.one * 1e9, P = 1e4}, root)
+        end
+        local cf = workspace.CurrentCamera.CFrame
+        hum.PlatformStand = true
+        velocity.Velocity = direction(cf) * values.flySpeed * 50
+        gyro.CFrame = cf
+    elseif velocity then
+        stopFly()
+    end
+end)
+
+local camPos, yaw, pitch, anchored
+local function setFreecam(on)
+    local cam = workspace.CurrentCamera
+    local _, hum, root = character()
+    if on then
+        camPos = cam.CFrame.Position
+        pitch, yaw = cam.CFrame:ToOrientation()
+        cam.CameraType = Enum.CameraType.Scriptable
+        if root then anchored = root; root.Anchored = true end
+        RunService:BindToRenderStep("PGFreecam", Enum.RenderPriority.Camera.Value + 1, function(dt)
+            local rot = CFrame.fromOrientation(pitch, yaw, 0)
+            camPos += direction(rot) * values.fcSpeed * 50 * dt
+            cam.CameraType = Enum.CameraType.Scriptable
+            cam.CFrame = rot + camPos
+        end)
+    elseif camPos then
+        RunService:UnbindFromRenderStep("PGFreecam")
+        cam.CameraType = Enum.CameraType.Custom
+        if hum then cam.CameraSubject = hum end
+        if anchored then anchored.Anchored = false; anchored = nil end
+        UIS.MouseBehavior = Enum.MouseBehavior.Default
+        camPos = nil
+    end
+end
+
+local function look(delta)
+    yaw -= delta.X * 0.005
+    pitch = math.clamp(pitch - delta.Y * 0.005, -1.5, 1.5)
+end
+connect(UIS.InputChanged, function(i, busy)
+    if not camPos then return end
+    if i.UserInputType == Enum.UserInputType.MouseMovement and UIS:IsMouseButtonPressed(Enum.UserInputType.MouseButton2) then
+        UIS.MouseBehavior = Enum.MouseBehavior.LockCurrentPosition
+        look(i.Delta)
+    elseif i.UserInputType == Enum.UserInputType.Touch and not busy then
+        look(i.Delta)
+    end
+end)
+connect(UIS.InputEnded, function(i)
+    if camPos and i.UserInputType == Enum.UserInputType.MouseButton2 then UIS.MouseBehavior = Enum.MouseBehavior.Default end
+end)
+
+connect(UIS.JumpRequest, function()
+    local _, hum = character()
+    if values.infJump and hum then hum:ChangeState(Enum.HumanoidStateType.Jumping) end
+end)
+connect(LocalPlayer.Idled, function()
+    if values.antiAfk then
+        local vu = game:GetService("VirtualUser")
+        vu:CaptureController()
+        vu:ClickButton2(Vector2.zero)
+    end
+end)
+
+bindToggle(playerPage, "Fly", "fly", showArrows)
+bindSlider(playerPage, "Fly speed", "flySpeed", 0.5, 10, 0.5, 1)
+bindToggle(playerPage, "Custom walkspeed", "wsOn")
+bindSlider(playerPage, "Walkspeed", "ws", 16, 300, 1, 50)
+bindToggle(playerPage, "Custom jump power", "jpOn")
+bindSlider(playerPage, "Jump power", "jp", 50, 400, 5, 75)
+bindToggle(playerPage, "Noclip", "noclip", function(v)
+    if not v then
+        for part in clipped do part.CanCollide = true end
+        table.clear(clipped)
+    end
+end)
+bindToggle(playerPage, "Freecam (right-drag / swipe to look)", "freecam", function(v) setFreecam(v); showArrows() end)
+bindSlider(playerPage, "Freecam speed", "fcSpeed", 0.5, 10, 0.5, 1)
+bindToggle(playerPage, "Infinite jump", "infJump")
+bindToggle(playerPage, "Anti AFK", "antiAfk")
+label(playerPage, "Type /cmds in chat for commands")
+
+bindSlider(settings, "Batch size", "batchSize", 1, 50, 1, batchSize, function(v) batchSize = v end)
+bindSlider(settings, "Batch delay (s)", "batchDelay", 0.05, 1, 0.05, batchDelay, function(v) batchDelay = v end)
+bindSlider(settings, "Crop scan delay (s)", "scanDelay", 0.5, 10, 0.5, scanDelay, function(v) scanDelay = v end)
+bindSlider(settings, "Shop scan delay (s)", "buyDelay", 0.5, 10, 0.5, buyDelay, function(v) buyDelay = v end)
+
+-- Config, saved in the executor's workspace folder
+local FILE = "PeppermintGrave_GardenHarvester.json"
+local lastSaved
+local function save()
+    pcall(function()
+        local copy = table.clone(values)
+        copy.freecam = false
+        local data = HttpService:JSONEncode({values = copy, picks = picks})
+        if data ~= lastSaved then
+            writefile(FILE, data)
+            lastSaved = data
+        end
+    end)
+end
+
+local function refreshTitles()
+    for _, title in titles do title() end
+end
+
+pcall(function()
+    if not isfile(FILE) then return end
+    local data = HttpService:JSONDecode(readfile(FILE))
+    for name, set in data.picks or {} do
+        if picks[name] then
+            for key, v in set do
+                if type(key) == "string" then picks[name][key] = v end
+            end
+        end
+    end
+    for key, v in data.values or {} do
+        if setters[key] and type(v) == type(values[key]) then setters[key](v) end
+    end
+    refreshTitles()
+end)
+
+button("Reset saved config", settings, {Size = UDim2.new(1, 0, 0, ROW)}).Activated:Connect(function()
+    for key, v in defaults do setters[key](v) end
+    for _, set in picks do table.clear(set) end
+    refreshTitles()
+    save()
+end)
+
+task.spawn(function()
+    while alive do
+        task.wait(2)
+        if alive then save() end
+    end
+end)
+
+-- Chat commands
+local function featureCommand(toggleKey, numberKey)
+    return function(arg)
+        local n = tonumber(arg)
+        if n and numberKey then
+            setters[numberKey](n)
+            setters[toggleKey](true)
+        elseif arg == "on" then setters[toggleKey](true)
+        elseif arg == "off" then setters[toggleKey](false)
+        else setters[toggleKey](not values[toggleKey]) end
+    end
+end
+
+local commands = {
+    fly = featureCommand("fly", "flySpeed"),
+    unfly = function() setters.fly(false) end,
+    ws = featureCommand("wsOn", "ws"),
+    jp = featureCommand("jpOn", "jp"),
+    nc = featureCommand("noclip"),
+    fc = featureCommand("freecam", "fcSpeed"),
+    ij = featureCommand("infJump"),
+    afk = featureCommand("antiAfk"),
+    collect = featureCommand("collect"),
+    gui = function() setOpen(not open) end,
+    cmds = function()
+        game:GetService("StarterGui"):SetCore("SendNotification", {Title = "PeppermintGrave", Duration = 15,
+            Text = "/fly /unfly /ws /jp /nc /fc /ij /afk /collect /gui"})
+    end,
+}
+
+local function run(message)
+    local name, arg = message:lower():match("^/(%a+)%s*(%S*)")
+    if name and commands[name] then commands[name](arg) end
+end
+
+local chatObjects = {}
+if TextChatService.ChatVersion == Enum.ChatVersion.TextChatService then
+    for name in commands do
+        local cmd = new("TextChatCommand", {Name = "PG_" .. name, PrimaryAlias = "/" .. name}, TextChatService)
+        table.insert(chatObjects, cmd)
+        connect(cmd.Triggered, function(source, message)
+            if source.UserId == LocalPlayer.UserId then run(message) end
+        end)
+    end
+else
+    connect(LocalPlayer.Chatted, run)
+end
 
 local function unload()
+    save()
+    for _, key in {"fly", "wsOn", "jpOn", "noclip", "freecam"} do setters[key](false) end
+    override("wsOn", {})
+    override("jpOn", {})
+    stopFly()
     alive, enabled = false, false
     env.AutoCollectUnload = nil
+    for _, o in chatObjects do o:Destroy() end
     for _, c in connections do c:Disconnect() end
     gui:Destroy()
 end
 env.AutoCollectUnload = unload
-connect(close.Activated, unload)
+
+-- Close confirmation
+local confirm = new("TextButton", {Text = "", AutoButtonColor = false, Size = UDim2.fromScale(1, 1), ZIndex = 10,
+    BackgroundColor3 = PAPER, BackgroundTransparency = 0.08, Visible = false}, panel)
+corner(confirm, UDim.new(0, 14))
+text("TextLabel", "Really close Garden Harvester?", confirm, {Position = UDim2.new(0, 10, 0.5, -60),
+    Size = UDim2.new(1, -20, 0, 40), TextSize = 24})
+button("Yes, close", confirm, {Size = UDim2.fromOffset(120, ROW), Position = UDim2.new(0.5, -128, 0.5, 0),
+    BackgroundColor3 = Color3.fromRGB(232,132,110)}).Activated:Connect(unload)
+button("Keep it", confirm, {Size = UDim2.fromOffset(120, ROW), Position = UDim2.new(0.5, 8, 0.5, 0),
+    BackgroundColor3 = LEAF}).Activated:Connect(function() confirm.Visible = false end)
+connect(close.Activated, function() confirm.Visible = true end)
 
 task.spawn(function()
     while alive do
